@@ -28,7 +28,21 @@ Token counts are estimated using standard mixed-JSON/English approximation (`cei
 - Parallel leaf workers now default to `worker_model="flash"` instead of inheriting the heavy primary reasoning model, while preserving `Planner` and `Verifier-Synthesizer` on the primary model.
 - Worker outputs are clipped (`summary[:240]`, `evidence[:160]`) before being aggregated into the Synthesizer prompt.
 
-## 3. Reproduce Locally
+## 3. Functional & Protocol Test Results
+
+Executed via `pytest tests/ -v` (**6 / 6 passed in 1.82s**) and `agy plugin validate --strict` (**Validation passed**):
+
+| Check | Scope | Result |
+| --- | --- | --- |
+| `test_01_minimal_agent_closed_loop` | Tool schema binding, execution loop, 1,500-char observation clipping | PASSED |
+| `test_02_persistent_memory_cross_session_backfill` | FTS5 search, read-only DB mode, `max_chars` backfill budget | PASSED |
+| `test_03_agentic_loop_reflection_and_retry` | Failure -> root-cause reflection -> retry -> verification -> `DONE` | PASSED |
+| `test_04_mcp_server_stdio_protocol` | Real `stdio` MCP client-server (`memory_save`, `memory_search`, `memory_get`, `loop_start`, `memory://index`, `reflection_review_prompt`) | PASSED |
+| `test_04b_antigravity_hooks_stdin_stdout` | `SessionStart` (`memory-backfill.py`) & `Stop` (`loop-guard.py`) JSON contract | PASSED |
+| `test_05_multi_agent_pipeline` | `MultiAgentPipeline` typed `HandoffPacket` & `Blackboard` verification | PASSED |
+| `agy plugin validate --strict` | Manifest, skills, hooks, and MCP server loader checks (local & GitHub) | PASSED |
+
+## 4. Reproduce Locally
 
 ```powershell
 pytest tests/ -v

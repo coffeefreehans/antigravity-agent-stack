@@ -64,9 +64,39 @@ agy mcp list
 
 ---
 
-## Running Tests & Benchmarks
+## Test Results & Benchmark (`v0.1.0` vs `v0.2.0`)
 
-See [`BENCHMARK.md`](./BENCHMARK.md) for the full v0.1.0 vs v0.2.0 speed and token comparison.
+### Automated Test Suite (`pytest tests/ -v`)
+- **Result**: **6 / 6 PASSED** (`1.82s` on Python 3.12.10 / Windows)
+- **Plugin Validation** (`agy plugin validate --strict`): **PASSED** (`skills 1 · hooks 1 · mcpServers 1`, verified on local folder, `.zip`, and GitHub URL)
+
+| Test Case | Coverage | Status |
+| --- | --- | --- |
+| `test_01_minimal_agent_closed_loop` | Tool schema binding, execution loop, observation truncation | PASSED |
+| `test_02_persistent_memory_cross_session_backfill` | SQLite FTS5 cross-session recall, read-only mode, `max_chars` backfill cap | PASSED |
+| `test_03_agentic_loop_reflection_and_retry` | `PLANNING -> EXECUTING -> VERIFYING -> REFLECTING -> DONE` state machine & retry | PASSED |
+| `test_04_mcp_server_stdio_protocol` | Live `stdio` MCP JSON-RPC client-server (`tools`, `resources`, `prompts`, `memory_get`) | PASSED |
+| `test_04b_antigravity_hooks_stdin_stdout` | `SessionStart` memory backfill & `Stop` loop guard hook stdin/stdout JSON contract | PASSED |
+| `test_05_multi_agent_pipeline` | `MultiAgentPipeline` typed `HandoffPacket` & `Blackboard` verification | PASSED |
+
+### Speed & Token Comparison (`v0.1.0` -> `v0.2.0`)
+
+Measured by [`benchmarks/bench_compare.py`](./benchmarks/bench_compare.py) comparing git baseline `aa34b07` (`v0.1.0`) vs `v0.2.0` under identical workloads (50 memories + 1 active loop). See [`BENCHMARK.md`](./BENCHMARK.md) for full details.
+
+| Metric | v0.1.0 | v0.2.0 | Improvement |
+| --- | ---: | ---: | ---: |
+| 50 memory writes + 1 loop start | 276.08 ms | 27.60 ms | **10.00x faster (-90.0%)** |
+| 100 FTS5 searches (warm MCP server) | 449.50 ms | 0.31 ms | **1450.00x faster (-99.9%)** |
+| 100 backfill renders | 463.04 ms | 0.12 ms | **3858.67x faster (-100.0%)** |
+| `SessionStart` hook (cold subprocess avg) | 69.61 ms | 51.35 ms | **1.36x faster (-26.2%)** |
+| `Stop` hook (cold subprocess avg) | 57.53 ms | 52.59 ms | **1.09x faster (-8.6%)** |
+| `SessionStart` backfill payload | 3,929 chars (~983 tok) | 702 chars (~176 tok) | **-82.1% tokens** |
+| `memory_search` JSON (top 6 hits) | 3,919 chars (~980 tok) | 1,268 chars (~317 tok) | **-67.6% tokens** |
+| `memory://recent` resource JSON (top 10) | 7,184 chars (~1,796 tok) | 2,076 chars (~519 tok) | **-71.1% tokens** |
+| `SKILL.md` prompt footprint | 2,686 chars (~672 tok) | 1,309 chars (~328 tok) | **-51.3% tokens** |
+| Multi-turn tool observation (4,000-char output) | 4,000 chars (~1,000 tok) | 1,526 chars (~382 tok) | **-61.9% tokens** |
+
+### Reproduce Locally
 
 ```bash
 pip install pytest
