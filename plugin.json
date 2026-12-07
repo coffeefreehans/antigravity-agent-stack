@@ -1,0 +1,18 @@
+{
+  "name": "antigravity-agent-stack",
+  "displayName": "Antigravity Agent Stack",
+  "version": "0.1.0",
+  "description": "Cross-session SQLite FTS5 persistent memory with SessionStart backfill, autonomous reflection loops with Stop guard, standard 3-primitive MCP server, and multi-agent workflows.",
+  "author": {
+    "name": "Hans",
+    "url": "https://github.com/coffeefreehans"
+  },
+  "homepage": "https://github.com/coffeefreehans/antigravity-agent-stack",
+  "repository": "https://github.com/coffeefreehans/antigravity-agent-stack",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Save a pinned cross-session memory for this project's conventions",
+    "Start a tracked autonomous loop with reflection and verification",
+    "Run the multi-agent workflow to audit and verify target modules"
+  ]
+}

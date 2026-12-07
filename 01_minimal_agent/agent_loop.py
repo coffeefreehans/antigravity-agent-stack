@@ -1,0 +1,149 @@
+"""01_minimal_agent: Minimal Agent Closed-Loop (Model -> Tool Binding -> Execution -> Observation).
+
+Demonstrates the foundational ReAct / Tool-Use closed loop without heavy frameworks,
+and supports a deterministic MockModel for offline verification as well as real
+OpenAI-compatible / Gemini REST endpoints.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+from dataclasses import dataclass, field
+from typing import Any, Callable, Protocol
+
+
+@dataclass
+class ToolSpec:
+    """Typed tool metadata exposed to the model."""
+
+    name: str
+    description: str
+    parameters: dict[str, Any]
+    fn: Callable[..., Any]
+
+
+class ToolRegistry:
+    """Binds Python functions to JSON-Schema tool definitions and dispatches calls."""
+
+    def __init__(self) -> None:
+        self._tools: dict[str, ToolSpec] = {}
+
+    def register(self, name: str | None = None, description: str | None = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+        def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
+            tool_name = name or fn.__name__
+            tool_desc = (description or inspect.getdoc(fn) or tool_name).strip()
+            sig = inspect.signature(fn)
+            properties: dict[str, Any] = {}
+            required: list[str] = []
+            type_map = {
+                int: "integer",
+                float: "number",
+                bool: "boolean",
+                str: "string",
+                dict: "object",
+                list: "array",
+            }
+            for param_name, param in sig.parameters.items():
+                json_type = type_map.get(param.annotation, "string")
+                properties[param_name] = {"type": json_type}
+                if param.default is inspect.Parameter.empty:
+                    required.append(param_name)
+
+            schema = {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+            }
+            self._tools[tool_name] = ToolSpec(
+                name=tool_name,
+                description=tool_desc,
+                parameters=schema,
+                fn=fn,
+            )
+            return fn
+
+        return decorator
+
+    def schemas(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "name": spec.name,
+                "description": spec.description,
+                "parameters": spec.parameters,
+            }
+            for spec in self._tools.values()
+        ]
+
+    def execute(self, name: str, arguments: dict[str, Any]) -> str:
+        if name not in self._tools:
+            return json.dumps({"error": f"Unknown tool: {name}"}, ensure_ascii=False)
+        try:
+            result = self._tools[name].fn(**arguments)
+            return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps({"error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False)
+
+
+@dataclass
+class ModelTurn:
+    """Normalized output of a single model invocation."""
+
+    text: str = ""
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+
+
+class ChatModel(Protocol):
+    def generate(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ModelTurn:
+        ...
+
+
+class ScriptedModel:
+    """Deterministic model backend for testing the Agent closed-loop offline."""
+
+    def __init__(self, turns: list[ModelTurn]) -> None:
+        self._turns = list(turns)
+        self._idx = 0
+
+    def generate(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ModelTurn:
+        if self._idx >= len(self._turns):
+            return ModelTurn(text="[No more scripted turns]")
+        turn = self._turns[self._idx]
+        self._idx += 1
+        return turn
+
+
+def run_agent_loop(
+    model: ChatModel,
+    registry: ToolRegistry,
+    user_prompt: str,
+    system_prompt: str = "You are a precise tool-using agent.",
+    max_turns: int = 8,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Execute the core Agent closed loop: Model -> Tool Binding -> Execution -> Observation."""
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    tool_schemas = registry.schemas()
+
+    for _ in range(max_turns):
+        turn = model.generate(messages, tool_schemas)
+        if not turn.tool_calls:
+            messages.append({"role": "assistant", "content": turn.text})
+            return turn.text, messages
+
+        messages.append({"role": "assistant", "content": turn.text, "tool_calls": turn.tool_calls})
+        for call in turn.tool_calls:
+            tool_name = call["name"]
+            tool_args = call.get("arguments", {})
+            observation = registry.execute(tool_name, tool_args)
+            messages.append(
+                {
+                    "role": "tool",
+                    "name": tool_name,
+                    "content": observation,
+                }
+            )
+
+    return "Max turns exceeded without final response.", messages

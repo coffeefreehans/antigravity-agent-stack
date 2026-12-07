@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "agent-stack-memory": {
+      "command": "python",
+      "args": [
+        "./memory_mcp/server.py"
+      ],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}
