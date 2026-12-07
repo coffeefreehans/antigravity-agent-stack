@@ -1,4 +1,4 @@
-"""Antigravity SessionStart Hook: Cross-session Persistent Memory Backfill."""
+"""Antigravity SessionStart Hook: Fast, read-only, token-budgeted memory backfill."""
 
 from __future__ import annotations
 
@@ -24,8 +24,14 @@ def main() -> None:
             print("{}")
             return
 
-        store = MemoryStore(db_path)
-        summary = store.build_backfill_summary(workspace_paths=workspace_paths, limit=8)
+        store = MemoryStore(db_path, read_only=True)
+        try:
+            summary = store.build_backfill_summary(
+                workspace_paths=workspace_paths, limit=5, max_chars=750
+            )
+        finally:
+            store.close()
+
         if not summary:
             print("{}")
             return
@@ -34,6 +40,7 @@ def main() -> None:
             json.dumps(
                 {"injectSteps": [{"systemMessage": {"systemMessage": summary}}]},
                 ensure_ascii=False,
+                separators=(",", ":"),
             )
         )
     except Exception:

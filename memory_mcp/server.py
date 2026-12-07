@@ -1,7 +1,10 @@
 """Standard MCP Server (mcp 2.x MCPServer) exposing Tools, Resources, and Prompts.
 
-Implements all three MCP primitives to demonstrate how Model Context Protocol
-separates model-controlled Tools, host-controlled Resources, and user/workflow Prompts.
+v0.2.0 token & latency optimizations:
+- Progressive recall: `memory_search` defaults to `compact=True` (snippets only);
+  call `memory_get(memory_id)` to fetch full text on demand.
+- Compact JSON serialization (no indentation bloat) for resources.
+- Concise tool descriptions to minimize fixed per-turn system prompt overhead.
 """
 
 from __future__ import annotations
@@ -11,18 +14,16 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# Allow running directly as `python server.py` without installing as a package
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mcp.server.mcpserver import MCPServer
 from memory_mcp.store import MemoryStore
 
 mcp = MCPServer(
-    name="agent-memory",
+    name="agent-stack-memory",
     instructions=(
-        "Cross-session persistent memory and autonomous loop state machine server. "
-        "Query memory_search before making assumptions about user preferences or past decisions, "
-        "and persist durable outcomes with memory_save."
+        "Cross-session memory & loop checkpoint server. "
+        "Use compact memory_search first, memory_get(id) for details, memory_save for durable facts."
     ),
 )
 
@@ -36,8 +37,12 @@ def get_store() -> MemoryStore:
     return _store
 
 
+def _compact_json(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
 # ---------------------------------------------------------------------------
-# 1. MCP TOOLS (Model-controlled actions with typed schemas)
+# 1. MCP TOOLS
 # ---------------------------------------------------------------------------
 
 
@@ -51,8 +56,8 @@ def memory_save(
     pinned: bool = False,
     memory_id: str | None = None,
 ) -> dict[str, Any]:
-    """Save or update a cross-session persistent memory entry indexed by SQLite FTS5."""
-    return get_store().upsert_memory(
+    """Save or update a persistent memory entry."""
+    saved = get_store().upsert_memory(
         title=title,
         content=content,
         category=category,
@@ -61,6 +66,7 @@ def memory_save(
         pinned=pinned,
         memory_id=memory_id,
     )
+    return {"id": saved["id"], "title": saved["title"], "pinned": saved["pinned"]}
 
 
 @mcp.tool()
@@ -68,17 +74,26 @@ def memory_search(
     query: str = "",
     category: str | None = None,
     scope: str | None = None,
-    limit: int = 8,
+    limit: int = 6,
+    compact: bool = True,
 ) -> list[dict[str, Any]]:
-    """Search cross-session memories using FTS5 full-text ranking (or empty query for recent/pinned)."""
-    return get_store().search_memories(query=query, category=category, scope=scope, limit=limit)
+    """Search memories (compact snippets by default; pass compact=False or call memory_get for full text)."""
+    return get_store().search_memories(
+        query=query, category=category, scope=scope, limit=limit, compact=compact
+    )
+
+
+@mcp.tool()
+def memory_get(memory_id: str) -> dict[str, Any]:
+    """Fetch full content and metadata of a single memory by ID."""
+    item = get_store().get_memory(memory_id)
+    return item if item is not None else {"error": f"Memory not found: {memory_id}"}
 
 
 @mcp.tool()
 def memory_forget(memory_id: str) -> dict[str, Any]:
-    """Delete an obsolete or incorrect memory entry by its ID."""
-    deleted = get_store().forget_memory(memory_id)
-    return {"deleted": deleted, "memory_id": memory_id}
+    """Delete a memory entry by ID."""
+    return {"deleted": get_store().forget_memory(memory_id), "memory_id": memory_id}
 
 
 @mcp.tool()
@@ -89,14 +104,15 @@ def loop_start(
     max_retries: int = 3,
     loop_id: str | None = None,
 ) -> dict[str, Any]:
-    """Start a tracked long-running Agentic Loop checkpoint in SQLite."""
-    return get_store().start_loop(
+    """Start a tracked autonomous loop checkpoint guarded by the Stop hook."""
+    lp = get_store().start_loop(
         goal=goal,
         steps=steps,
         conversation_id=conversation_id,
         max_retries=max_retries,
         loop_id=loop_id,
     )
+    return {"loop_id": lp["loop_id"], "state": lp["state"], "steps": len(lp["steps"])}
 
 
 @mcp.tool()
@@ -108,8 +124,8 @@ def loop_checkpoint(
     error_msg: str = "",
     mark_step_done: bool = False,
 ) -> dict[str, Any]:
-    """Transition an active Agentic Loop state (PLANNING/EXECUTING/VERIFYING/REFLECTING/DONE/FAILED)."""
-    return get_store().checkpoint_loop(
+    """Update loop state (PLANNING/EXECUTING/VERIFYING/REFLECTING/DONE/FAILED)."""
+    lp = get_store().checkpoint_loop(
         loop_id=loop_id,
         state=state,
         current_step=current_step,
@@ -117,80 +133,86 @@ def loop_checkpoint(
         error_msg=error_msg,
         mark_step_done=mark_step_done,
     )
+    return {
+        "loop_id": lp["loop_id"],
+        "state": lp["state"],
+        "step": lp["current_step"],
+        "retries": lp["retry_count"],
+    }
 
 
 @mcp.tool()
 def loop_status(conversation_id: str | None = None) -> list[dict[str, Any]]:
-    """Inspect active autonomous task loops and their retry/reflection state."""
-    return get_store().list_active_loops(conversation_id=conversation_id)
+    """List active autonomous loops."""
+    return [
+        {
+            "loop_id": lp["loop_id"],
+            "state": lp["state"],
+            "step": f"{lp['current_step']}/{len(lp['steps'])}",
+            "goal": lp["goal"],
+        }
+        for lp in get_store().list_active_loops(conversation_id=conversation_id)
+    ]
 
 
 # ---------------------------------------------------------------------------
-# 2. MCP RESOURCES (Host/Application-controlled read-only context URIs)
+# 2. MCP RESOURCES
 # ---------------------------------------------------------------------------
 
 
 @mcp.resource("memory://index", mime_type="text/markdown")
 def read_memory_index() -> str:
-    """Read-only backfill summary of pinned memories and active autonomous loops."""
-    summary = get_store().build_backfill_summary(limit=15)
-    return summary or "# Persistent Memory Index\n\n(No memories saved yet.)"
+    """Compact token-budgeted summary of pinned memories and active loops."""
+    return get_store().build_backfill_summary(limit=10, max_chars=1200) or "[Memory Backfill]\n(empty)"
 
 
 @mcp.resource("memory://recent", mime_type="application/json")
 def read_recent_memories() -> str:
-    """Most recently updated persistent memories as JSON."""
-    items = get_store().search_memories(query="", limit=10)
-    return json.dumps(items, ensure_ascii=False, indent=2)
+    """Recent memories in compact JSON."""
+    return _compact_json(get_store().search_memories(query="", limit=10, compact=True))
 
 
 @mcp.resource("memory://topic/{tag}", mime_type="application/json")
 def read_memories_by_tag(tag: str) -> str:
-    """Parameterized resource template returning memories matching a tag/topic."""
-    items = get_store().list_by_tag(tag=tag, limit=20)
-    return json.dumps(items, ensure_ascii=False, indent=2)
+    """Compact JSON memories matching a tag/topic."""
+    return _compact_json(get_store().list_by_tag(tag=tag, limit=15, compact=True))
 
 
 @mcp.resource("loop://active", mime_type="application/json")
 def read_active_loops() -> str:
-    """Read-only snapshot of active Agentic Loop checkpoints."""
-    return json.dumps(get_store().list_active_loops(), ensure_ascii=False, indent=2)
+    """Compact JSON snapshot of active loops."""
+    return _compact_json(get_store().list_active_loops())
 
 
 # ---------------------------------------------------------------------------
-# 3. MCP PROMPTS (Reusable server-provided orchestration templates)
+# 3. MCP PROMPTS
 # ---------------------------------------------------------------------------
 
 
 @mcp.prompt()
 def memory_bootstrap_prompt(project_name: str) -> str:
-    """Prompt template to backfill context at the start of a project session."""
+    """Bootstrap project context from persistent memory."""
     return (
-        f"Before proposing changes for project '{project_name}', read the resource `memory://index` "
-        "or call `memory_search` to load prior decisions, conventions, and active loops. "
-        "At task completion, persist durable decisions using `memory_save`."
+        f"Project '{project_name}': call `memory_search(query='{project_name}')` first; "
+        "fetch details only via `memory_get(id)`. Save durable decisions with `memory_save`."
     )
 
 
 @mcp.prompt()
 def reflection_review_prompt(task_goal: str, error_summary: str) -> str:
-    """Prompt template enforcing root-cause reflection before retrying a failed step."""
+    """Enforce root-cause reflection before retrying a failed step."""
     return (
-        f"Goal: {task_goal}\n"
-        f"Observed Failure: {error_summary}\n"
-        "Do NOT repeat the identical action. Diagnose the root cause, state the hypothesis, "
-        "record it via `loop_checkpoint(state='REFLECTING', reflection=...)`, then execute a revised fix and verify."
+        f"Goal: {task_goal}\nFailure: {error_summary}\n"
+        "Diagnose root cause, call `loop_checkpoint(state='REFLECTING', reflection=...)`, then execute revised fix."
     )
 
 
 @mcp.prompt()
 def multi_agent_handoff_prompt(role: str, upstream_summary: str) -> str:
-    """Standardized context handoff prompt between specialized agents."""
+    """Concise structured handoff between specialist agents."""
     return (
-        f"You are acting as specialist role: {role}.\n"
-        f"Upstream Handoff Context:\n{upstream_summary}\n\n"
-        "Verify inputs against workspace files directly, complete only your scoped deliverable, "
-        "and return concise structured findings plus any risks."
+        f"Role: {role}\nContext: {upstream_summary}\n"
+        "Verify directly against files, stay within scope, return concise findings + risks."
     )
 
 

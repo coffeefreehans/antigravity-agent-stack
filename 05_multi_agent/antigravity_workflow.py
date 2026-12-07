@@ -1,22 +1,19 @@
-"""05_multi_agent: Native Antigravity `run_workflow` Multi-Agent Pipeline.
+"""05_multi_agent: Token-optimized Native Antigravity `run_workflow` Pipeline.
 
-Invoke from Antigravity using:
-    run_workflow(
-        ScriptPath="C:/Users/Administrator/.gemini/antigravity/scratch/antigravity-agent-stack/05_multi_agent/antigravity_workflow.py",
-        Args={"goal": "Audit and harden module X", "targets": ["module_a.py", "module_b.py"]},
-        Description="Multi-agent plan -> parallel work -> verify -> synthesize"
-    )
+v0.2.0 optimizations:
+- Routes parallel leaf workers to fast `flash` model by default (overridable via `worker_model`).
+- Clips worker summaries before passing to Synthesizer to avoid context bloat.
 """
 
 goal = args.get("goal", "Analyze workspace modules and propose verified improvements")
 targets = args.get("targets", [])
+worker_model = args.get("worker_model", "flash")
 
-phase("1. Planner & Architect")
+phase("1. Planner")
 plan = await agent(
     prompt=(
-        f"Goal: {goal}\n"
-        f"Candidate targets: {targets}\n"
-        "Inspect the workspace read-only and produce a concrete task breakdown with explicit acceptance criteria."
+        f"Goal: {goal}\nTargets: {targets}\n"
+        "Inspect read-only and break into minimal subtasks with concise acceptance checks."
     ),
     schema={
         "type": "object",
@@ -42,15 +39,13 @@ plan = await agent(
 )
 log(f"Planned {len(plan['subtasks'])} subtask(s)")
 
-phase("2. Parallel Specialist Execution (Isolated Workspaces)")
+phase("2. Parallel Workers")
 results = await parallel(
     plan["subtasks"],
     lambda task: agent(
         prompt=(
-            f"Subtask [{task['id']}] on {task['target']}:\n"
-            f"{task['instruction']}\n\n"
-            f"Acceptance criteria: {task['acceptance']}\n"
-            "Verify your findings or changes directly before calling finish."
+            f"[{task['id']}] {task['target']}: {task['instruction']}\n"
+            f"Check: {task['acceptance']}. Reply concisely (<=120 words) with concrete evidence."
         ),
         schema={
             "type": "object",
@@ -65,16 +60,25 @@ results = await parallel(
         role=f"Worker-{task['id']}",
         type_name="self",
         workspace="inherit",
+        model=worker_model,
     ),
 )
 
-phase("3. Independent Verifier & Synthesizer")
+compact_results = [
+    {
+        "id": r["id"],
+        "ok": r["verified"],
+        "summary": r["summary"][:240],
+        "evidence": r["evidence"][:160],
+    }
+    for r in results
+]
+
+phase("3. Verifier & Synthesizer")
 synthesis = await agent(
     prompt=(
-        f"Goal: {goal}\n"
-        f"Specialist Results: {results}\n"
-        "Cross-check that every subtask is verified with concrete evidence. "
-        "Synthesize final report and list any remaining gaps."
+        f"Goal: {goal}\nResults: {compact_results}\n"
+        "Verify every subtask is backed by evidence and write a concise final report."
     ),
     schema={"type": "string"},
     role="Verifier-Synthesizer",

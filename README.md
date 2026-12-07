@@ -16,7 +16,7 @@ A portable **Antigravity Plugin** + reference architecture equipping Antigravity
 
 4. **Standard 3-Primitive MCP Server (`memory_mcp/server.py`, registered in `mcp_config.json` as `agent-stack-memory`)**
    - Built with `mcp>=2.0.0` (`MCPServer`) over `stdio`:
-     - **Tools**: `memory_save`, `memory_search`, `memory_forget`, `loop_start`, `loop_checkpoint`, `loop_status`
+     - **Tools**: `memory_save`, `memory_search` (compact progressive recall), `memory_get`, `memory_forget`, `loop_start`, `loop_checkpoint`, `loop_status`
      - **Resources**: `memory://index`, `memory://recent`, `memory://topic/{tag}`, `loop://active`
      - **Prompts**: `memory_bootstrap_prompt`, `reflection_review_prompt`, `multi_agent_handoff_prompt`
 
@@ -64,9 +64,12 @@ agy mcp list
 
 ---
 
-## Running Tests
+## Running Tests & Benchmarks
+
+See [`BENCHMARK.md`](./BENCHMARK.md) for the full v0.1.0 vs v0.2.0 speed and token comparison.
 
 ```bash
 pip install pytest
 pytest tests/ -v
+python benchmarks/bench_compare.py
 ```

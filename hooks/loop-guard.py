@@ -1,4 +1,4 @@
-"""Antigravity Stop Hook: Guard active Agentic Loops against premature exit."""
+"""Antigravity Stop Hook: Fast read-only guard for active Agentic Loops."""
 
 from __future__ import annotations
 
@@ -15,10 +15,7 @@ def main() -> None:
         raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}
 
-        if payload.get("continuationActive"):
-            print("{}")
-            return
-        if payload.get("terminationReason") != "NO_TOOL_CALL":
+        if payload.get("continuationActive") or payload.get("terminationReason") != "NO_TOOL_CALL":
             print("{}")
             return
 
@@ -35,8 +32,12 @@ def main() -> None:
             print("{}")
             return
 
-        store = MemoryStore(db_path)
-        active = store.list_active_loops(conversation_id=conv_id)
+        store = MemoryStore(db_path, read_only=True)
+        try:
+            active = store.list_active_loops(conversation_id=conv_id)
+        finally:
+            store.close()
+
         if not active:
             print("{}")
             return
@@ -47,12 +48,12 @@ def main() -> None:
                 {
                     "decision": "continue",
                     "reason": (
-                        f"Active Agentic Loop [{lp['loop_id']}] is still in state {lp['state']} "
-                        f"(step {lp['current_step']}/{len(lp['steps'])}, goal: {lp['goal']}). "
-                        "Verify all checks and call `loop_checkpoint` with state='DONE' (or 'FAILED') before finishing."
+                        f"Loop [{lp['loop_id']}] active ({lp['state']} {lp['current_step']}/{len(lp['steps'])}). "
+                        "Verify & call loop_checkpoint(state='DONE'|'FAILED') before stopping."
                     ),
                 },
                 ensure_ascii=False,
+                separators=(",", ":"),
             )
         )
     except Exception:

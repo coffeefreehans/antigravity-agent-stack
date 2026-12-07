@@ -1,7 +1,7 @@
 {
   "name": "antigravity-agent-stack",
   "displayName": "Antigravity Agent Stack",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Cross-session SQLite FTS5 persistent memory with SessionStart backfill, autonomous reflection loops with Stop guard, standard 3-primitive MCP server, and multi-agent workflows.",
   "author": {
     "name": "Hans",

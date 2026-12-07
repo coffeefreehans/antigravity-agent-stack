@@ -1,4 +1,4 @@
-"""End-to-end verification for all 5 Antigravity Agent capabilities."""
+"""End-to-end verification for all 5 Antigravity Agent Stack v0.2.0 capabilities."""
 
 from __future__ import annotations
 
@@ -9,8 +9,6 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-
-import pytest
 
 STACK_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(STACK_ROOT))
@@ -40,38 +38,65 @@ def test_01_minimal_agent_closed_loop() -> None:
         """Multiply two integers."""
         return a * b
 
+    @registry.register()
+    def verbose_dump() -> str:
+        """Return a large payload to verify observation capping."""
+        return "X" * 500
+
     model = agent_mod.ScriptedModel(
         [
             agent_mod.ModelTurn(tool_calls=[{"name": "multiply", "arguments": {"a": 6, "b": 7}}]),
+            agent_mod.ModelTurn(tool_calls=[{"name": "verbose_dump", "arguments": {}}]),
             agent_mod.ModelTurn(text="The product is 42."),
         ]
     )
-    reply, messages = agent_mod.run_agent_loop(model, registry, "Compute 6 * 7")
+    reply, messages = agent_mod.run_agent_loop(
+        model, registry, "Compute 6 * 7", max_observation_chars=120
+    )
     assert reply == "The product is 42."
     assert any(m["role"] == "tool" and m["content"] == "42" for m in messages)
+    dump_msgs = [m["content"] for m in messages if m.get("name") == "verbose_dump"]
+    assert dump_msgs and "truncated" in dump_msgs[0]
 
 
 def test_02_persistent_memory_cross_session_backfill(tmp_path: Path) -> None:
     db_path = tmp_path / "memory.db"
     store1 = MemoryStore(db_path)
-    saved = store1.upsert_memory(
-        title="Default test runner",
-        content="Always run pytest after editing Python modules.",
-        category="decision",
-        tags=["python", "testing"],
-        pinned=True,
-    )
-    assert (tmp_path / "MEMORY_INDEX.md").exists()
+    try:
+        saved = store1.upsert_memory(
+            title="Default test runner",
+            content="Always run pytest after editing Python modules. " * 10,
+            category="decision",
+            tags=["python", "testing"],
+            pinned=True,
+        )
+        for i in range(6):
+            store1.upsert_memory(
+                title=f"Extra Note {i}",
+                content="Detailed note content " * 15,
+                category="fact",
+            )
+        assert (tmp_path / "MEMORY_INDEX.md").exists()
+    finally:
+        store1.close()
 
-    # Simulate a brand-new session reading the persisted database
-    store2 = MemoryStore(db_path)
-    hits = store2.search_memories("pytest")
-    assert len(hits) == 1
-    assert hits[0]["id"] == saved["id"]
+    # Read-only fast path (zero DDL / zero writes)
+    store2 = MemoryStore(db_path, read_only=True)
+    try:
+        hits = store2.search_memories("pytest", compact=True)
+        assert len(hits) == 1
+        assert hits[0]["id"] == saved["id"]
+        assert "snippet" in hits[0] and "created_at" not in hits[0]
 
-    backfill = store2.build_backfill_summary(workspace_paths=[str(tmp_path)])
-    assert "[Persistent Memory Backfill]" in backfill
-    assert "Default test runner" in backfill
+        full = store2.get_memory(saved["id"])
+        assert full is not None and "Always run pytest" in full["content"]
+
+        backfill = store2.build_backfill_summary(workspace_paths=[str(tmp_path)], max_chars=400)
+        assert backfill.startswith("[Memory Backfill]")
+        assert "Default test runner" in backfill
+        assert len(backfill) <= 400
+    finally:
+        store2.close()
 
 
 def test_03_agentic_loop_reflection_and_retry() -> None:
@@ -120,13 +145,22 @@ def test_04_mcp_server_stdio_protocol(tmp_path: Path) -> None:
 
                 tools_res = await session.list_tools()
                 tool_names = {t.name for t in tools_res.tools}
-                assert {"memory_save", "memory_search", "loop_start", "loop_checkpoint"} <= tool_names
+                assert {"memory_save", "memory_search", "memory_get", "loop_start", "loop_checkpoint"} <= tool_names
 
                 save_res = await session.call_tool(
                     "memory_save",
                     {"title": "MCP Protocol", "content": "MCP separates Tools, Resources, Prompts.", "tags": ["mcp"]},
                 )
                 assert not save_res.is_error
+                saved_id = json.loads(save_res.content[0].text)["id"]
+
+                search_res = await session.call_tool("memory_search", {"query": "MCP"})
+                assert not search_res.is_error
+                assert "snippet" in search_res.content[0].text
+
+                get_res = await session.call_tool("memory_get", {"memory_id": saved_id})
+                assert not get_res.is_error
+                assert "MCP separates Tools" in get_res.content[0].text
 
                 loop_res = await session.call_tool(
                     "loop_start",
@@ -158,8 +192,11 @@ def test_04_mcp_server_stdio_protocol(tmp_path: Path) -> None:
 def test_04b_antigravity_hooks_stdin_stdout(tmp_path: Path) -> None:
     db_path = tmp_path / "hook_test.db"
     store = MemoryStore(db_path)
-    store.upsert_memory(title="Hook Memory", content="Injected on SessionStart", pinned=True)
-    lp = store.start_loop(goal="Finish audit", steps=["Inspect", "Verify"], conversation_id="conv-123")
+    try:
+        store.upsert_memory(title="Hook Memory", content="Injected on SessionStart", pinned=True)
+        lp = store.start_loop(goal="Finish audit", steps=["Inspect", "Verify"], conversation_id="conv-123")
+    finally:
+        store.close()
 
     env = dict(os.environ)
     env["AGY_MEMORY_DB"] = str(db_path)
@@ -197,7 +234,6 @@ def test_04b_antigravity_hooks_stdin_stdout(tmp_path: Path) -> None:
     stop_out = json.loads(stop_proc.stdout)
     assert stop_out["decision"] == "continue"
 
-    # Normal conversation without an active loop is never blocked
     normal_proc = subprocess.run(
         [sys.executable, str(hooks_dir / "loop-guard.py")],
         input=json.dumps(
